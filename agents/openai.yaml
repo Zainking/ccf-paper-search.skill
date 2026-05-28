@@ -1,0 +1,4 @@
+interface:
+  display_name: "CCF Paper Search"
+  short_description: "Find CCF papers across open web sources"
+  default_prompt: "Use $ccf-paper-search to find recent CCF-A database papers about graph neural networks."
