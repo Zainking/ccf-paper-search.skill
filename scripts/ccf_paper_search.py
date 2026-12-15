@@ -264,8 +264,23 @@ def looks_like_field(text: str) -> bool:
 
 
 def read_catalog(path: Path) -> list[Venue]:
-    with path.open(newline="", encoding="utf-8") as fh:
-        return [Venue(**row) for row in csv.DictReader(fh)]
+    if not path.is_file():
+        raise SystemExit(f"error: catalog CSV not found: {path}")
+    valid_keys = set(asdict(Venue("")).keys())
+    try:
+        with path.open(newline="", encoding="utf-8") as fh:
+            reader = csv.DictReader(fh)
+            if not reader.fieldnames or not ({"acronym", "name"} & set(reader.fieldnames)):
+                raise SystemExit(f"error: catalog CSV missing required 'acronym'/'name' columns: {path}")
+            venues: list[Venue] = []
+            for row in reader:
+                filtered = {k: (v or "") for k, v in row.items() if k in valid_keys}
+                if "acronym" not in filtered:
+                    filtered["acronym"] = ""
+                venues.append(Venue(**filtered))
+            return venues
+    except OSError as exc:
+        raise SystemExit(f"error: cannot read catalog CSV {path}: {exc}") from exc
 
 
 def write_catalog(venues: list[Venue], path: Path) -> None:
