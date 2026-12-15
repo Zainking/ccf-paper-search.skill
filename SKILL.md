@@ -17,10 +17,10 @@ python3 scripts/ccf_paper_search.py search "graph neural network" --rank A --yea
 python3 scripts/ccf_paper_search.py arxiv "graph neural network" --limit 10 --format json
 ```
 
-If no catalog CSV is supplied, the helper tries to load `references/ccf_catalog.csv`; if it is absent, commands that need CCF filtering fetch the default online CCF catalog source. Use `update-catalog` to save a reusable CSV:
+If no `--catalog` CSV is supplied, the helper checks for an optional local cache at `references/ccf_catalog.csv` (not tracked by default) and otherwise fetches the online CCF catalog source. Use `update-catalog` to save a reusable local cache:
 
 ```bash
-python3 scripts/ccf_paper_search.py update-catalog --output ccf_catalog.csv
+python3 scripts/ccf_paper_search.py update-catalog --output references/ccf_catalog.csv
 ```
 
 ## Workflow

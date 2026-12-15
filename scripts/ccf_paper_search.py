@@ -91,7 +91,7 @@ class CatalogParser(HTMLParser):
     def __init__(self, source_url: str):
         super().__init__(convert_charrefs=True)
         self.source_url = source_url
-        self.rows: list[list[tuple[str, str]]] = []
+        self.rows: list[tuple[list[tuple[str, str]], str, str, str]] = []
         self._row: list[tuple[str, str]] | None = None
         self._cell: list[str] | None = None
         self._cell_links: list[str] = []
@@ -126,7 +126,7 @@ class CatalogParser(HTMLParser):
             self._cell_links = []
         elif tag == "tr" and self._row is not None:
             if any(cell[0] or cell[1] for cell in self._row):
-                self.rows.append(self._row)
+                self.rows.append((self._row, self.current_field, self.current_rank, self.current_type))
             self._row = None
         elif tag == self._capture_heading:
             self._apply_heading(clean(" ".join(self._heading_text)))
@@ -144,17 +144,14 @@ class CatalogParser(HTMLParser):
     def _apply_heading(self, text: str) -> None:
         if not text:
             return
-        if "A" in text and ("类" in text or "Rank" in text):
-            self.current_rank = "A"
-        elif "B" in text and ("类" in text or "Rank" in text):
-            self.current_rank = "B"
-        elif "C" in text and ("类" in text or "Rank" in text):
-            self.current_rank = "C"
-        if "期刊" in text or "Journal" in text:
+        m_rank = re.search(r"(?<![A-Za-z])([ABC])\s*类|\b(?:Rank|Category)\s*([ABC])\b", text, re.I)
+        if m_rank:
+            self.current_rank = (m_rank.group(1) or m_rank.group(2)).upper()
+        if "期刊" in text or re.search(r"\bJournals?\b", text, re.I):
             self.current_type = "journal"
-        elif "会议" in text or "Conference" in text:
+        elif "会议" in text or re.search(r"\bConferences?\b", text, re.I):
             self.current_type = "conference"
-        if not re.search(r"[ABC]\s*类|Rank|会议|Conference|期刊|Journal", text, re.I):
+        if not re.search(r"(?<![A-Za-z])[ABC]\s*类|\b(?:Rank|Category)\s*[ABC]\b|会议|Conferences?|期刊|Journals?", text, re.I):
             self.current_field = text
 
 
@@ -181,7 +178,7 @@ def parse_catalog(html_text: str, source_url: str) -> list[Venue]:
     parser.feed(html_text)
     venues: list[Venue] = []
     seen: set[tuple[str, str]] = set()
-    for row in parser.rows:
+    for row, row_field, row_rank, row_type in parser.rows:
         texts = [cell[0] for cell in row]
         links = [cell[1] for cell in row if cell[1]]
         joined = " | ".join(texts)
@@ -194,14 +191,14 @@ def parse_catalog(html_text: str, source_url: str) -> list[Venue]:
             dblp_url = urllib.parse.urljoin(source_url, dblp_url)
 
         rank = next((normalize_rank(text) for text in texts if normalize_rank(text)), "")
-        rank = rank or parser.current_rank
+        rank = rank or row_rank
         venue_type = next((normalize_type(text) for text in texts if normalize_type(text)), "")
-        venue_type = venue_type or parser.current_type
+        venue_type = venue_type or row_type
         acronym = guess_acronym(texts, dblp_url)
         if not acronym or not (rank or dblp_url):
             continue
         name = guess_name(texts, acronym)
-        field = guess_field(texts, parser.current_field)
+        field = guess_field(texts, row_field)
         key = (acronym.lower(), dblp_url.lower())
         if key in seen:
             continue
@@ -395,15 +392,8 @@ def make_web_query(engine: str, base_query: str, pdf_query: str, venue: Venue) -
     )
 
 
-def search_arxiv(query: str, limit: int, year_from: int | None, year_to: int | None) -> list[Paper]:
-    params = {
-        "search_query": f"all:{query}",
-        "start": "0",
-        "max_results": str(limit),
-        "sortBy": "submittedDate",
-        "sortOrder": "descending",
-    }
-    root = ET.fromstring(fetch_bytes(ARXIV_API + "?" + urllib.parse.urlencode(params)))
+def parse_arxiv_xml(xml_bytes: bytes, year_from: int | None = None, year_to: int | None = None) -> list[Paper]:
+    root = ET.fromstring(xml_bytes)
     ns = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
     papers: list[Paper] = []
     for entry in root.findall("atom:entry", ns):
@@ -434,6 +424,17 @@ def search_arxiv(query: str, limit: int, year_from: int | None, year_to: int | N
             )
         )
     return papers
+
+
+def search_arxiv(query: str, limit: int, year_from: int | None, year_to: int | None) -> list[Paper]:
+    params = {
+        "search_query": f"all:{query}",
+        "start": "0",
+        "max_results": str(limit),
+        "sortBy": "submittedDate",
+        "sortOrder": "descending",
+    }
+    return parse_arxiv_xml(fetch_bytes(ARXIV_API + "?" + urllib.parse.urlencode(params)), year_from, year_to)
 
 
 def emit(rows: Iterable[object], fmt: str) -> None:
@@ -470,7 +471,30 @@ def command_arxiv(args: argparse.Namespace) -> None:
     emit(search_arxiv(args.query, args.limit, args.year_from, args.year_to), args.format)
 
 
-def command_self_test(_: argparse.Namespace) -> None:
+def command_self_test(_: argparse.Namespace | None = None) -> None:
+    # 1. HTML catalog parser & rank/type/field inheritance
+    sample_html = """
+    <h2>人机交互与普适计算</h2>
+    <h3>A 类会议</h3>
+    <table>
+      <tr><th>序号</th><th>简称</th><th>全称</th><th>网址</th></tr>
+      <tr><td>1</td><td>CHI</td><td>ACM Conference on Human Factors in Computing Systems</td><td><a href="http://dblp.uni-trier.de/db/conf/chi/">dblp</a></td></tr>
+    </table>
+    <h3>C 类会议</h3>
+    <table>
+      <tr><td>1</td><td>INTERSPEECH</td><td>Conference of the International Speech Communication Association</td><td><a href="//dblp.uni-trier.de/db/conf/interspeech/">dblp</a></td></tr>
+    </table>
+    """
+    parsed = parse_catalog(sample_html, DEFAULT_CATALOG_SOURCE)
+    assert len(parsed) == 2 and parsed[0].acronym == "CHI" and parsed[0].rank == "A" and parsed[0].type == "conference"
+    assert parsed[1].acronym == "INTERSPEECH" and parsed[1].rank == "C" and parsed[1].dblp_url.startswith("https://")
+
+    # 2. Venue filter exact acronym vs short-substring non-collision
+    chi_only = filter_venues(parsed, argparse.Namespace(rank=["A"], type="conference", field="人机交互", venue=["CHI"]))
+    assert [v.acronym for v in chi_only] == ["CHI"]
+    assert not matches_venue_filter(Venue(acronym="TOCHI", name="ACM Transactions on Computer-Human Interaction"), "CHI")
+
+    # 3. Web query builder
     queries = build_web_queries(
         "graph neural network",
         [Venue(acronym="SIGMOD", rank="A", field="database")],
@@ -481,12 +505,32 @@ def command_self_test(_: argparse.Namespace) -> None:
     )
     assert len(queries) == 5
     assert any(q.source == "university-pdf" and "filetype%3Apdf" in q.url for q in queries)
+
+    # 4. Offline arXiv Atom XML parser & year bounds
+    sample_atom = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>http://arxiv.org/abs/2405.00001v1</id>
+        <published>2024-05-01T00:00:00Z</published>
+        <title> Gaze-Lock Under Badges </title>
+        <author><name>Alice Smith</name></author>
+        <link href="http://arxiv.org/pdf/2405.00001v1" title="pdf" type="application/pdf"/>
+      </entry>
+      <entry>
+        <id>http://arxiv.org/abs/2201.00001v1</id>
+        <published>2022-01-01T00:00:00Z</published>
+        <title>Old Preprint</title>
+      </entry>
+    </feed>"""
+    papers = parse_arxiv_xml(sample_atom, year_from=2023, year_to=2025)
+    assert len(papers) == 1 and papers[0].year == "2024" and papers[0].pdf_url.endswith("2405.00001v1")
+
     sample_csv = io.StringIO()
     writer = csv.DictWriter(sample_csv, fieldnames=list(asdict(Venue("")).keys()))
     writer.writeheader()
     writer.writerow(asdict(Venue(acronym="SIGMOD", rank="A", type="conference")))
     assert "SIGMOD" in sample_csv.getvalue()
-    print("self-test ok")
+    print("self-test ok: HTML catalog parser, venue acronym filter, web query builder, and arXiv XML parser verified")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -556,6 +600,10 @@ def add_year_filters(parser: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_args = sys.argv[1:] if argv is None else argv
+    if "--self-test" in raw_args:
+        command_self_test()
+        return 0
     parser = build_parser()
     args = parser.parse_args(argv)
     args.func(args)
